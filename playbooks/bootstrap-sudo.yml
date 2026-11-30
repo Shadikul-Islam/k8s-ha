@@ -1,0 +1,12 @@
+- name: Passwordless sudo for the automation user
+  hosts: all
+  become: true
+  tasks:
+    - name: Allow the login user to sudo without a password
+      ansible.builtin.copy:
+        dest: "/etc/sudoers.d/90-{{ ansible_user }}-automation"
+        content: "{{ ansible_user }} ALL=(ALL) NOPASSWD: ALL\n"
+        owner: root
+        group: root
+        mode: "0440"
+        validate: /usr/sbin/visudo -cf %s
