@@ -3,8 +3,12 @@ lb_frontend_port: 8443
 lb_backend_port: 6443
 lb_vip_prefix: 24
 lb_vrrp_id: 51
+lb_api_fqdn: k8s-api.poc.internal
 
-# Consumed by Kubespray: the API endpoint is VIP:frontend port
+# Consumed by Kubespray: API endpoint = VIP:frontend port, reached by name
 loadbalancer_apiserver:
   address: "{{ lb_vip }}"
   port: "{{ lb_frontend_port }}"
+apiserver_loadbalancer_domain_name: "{{ lb_api_fqdn }}"
+supplementary_addresses_in_ssl_keys:
+  - "{{ lb_vip }}"
