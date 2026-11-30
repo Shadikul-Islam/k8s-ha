@@ -1,0 +1,4 @@
+keepalived_vip: "{{ lb_vip }}"
+keepalived_vip_prefix: "{{ lb_vip_prefix }}"
+keepalived_vrrp_id: "{{ lb_vrrp_id }}"
+keepalived_interface: "{{ ansible_default_ipv4.interface }}"

@@ -1,0 +1,24 @@
+# {{ ansible_managed }}
+global
+    log stdout format raw local0
+    maxconn 4000
+    user haproxy
+    group haproxy
+
+defaults
+    mode tcp
+    log global
+    option tcplog
+    timeout connect 5s
+    timeout client  {{ haproxy_timeout_client }}
+    timeout server  {{ haproxy_timeout_server }}
+
+frontend k8s-api
+    bind *:{{ haproxy_frontend_port }}
+    default_backend k8s-api-servers
+
+backend k8s-api-servers
+    balance roundrobin
+{% for h in groups[haproxy_backend_group] %}
+    server {{ h }} {{ hostvars[h]['ip'] }}:{{ haproxy_backend_port }} {{ haproxy_check_params }}
+{% endfor %}

@@ -1,0 +1,5 @@
+lb_vip: 192.168.50.10
+lb_frontend_port: 8443
+lb_backend_port: 6443
+lb_vip_prefix: 24
+lb_vrrp_id: 51

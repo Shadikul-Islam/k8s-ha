@@ -1,0 +1,21 @@
+- name: Install keepalived
+  ansible.builtin.dnf:
+    name: keepalived
+    state: present
+
+- name: Deploy keepalived.conf (backup + syntax check before replace)
+  ansible.builtin.template:
+    src: keepalived.conf.j2
+    dest: /etc/keepalived/keepalived.conf
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+    validate: /usr/sbin/keepalived -t -f %s
+  notify: Reload keepalived
+
+- name: Enable and start keepalived
+  ansible.builtin.systemd:
+    name: keepalived
+    enabled: true
+    state: started

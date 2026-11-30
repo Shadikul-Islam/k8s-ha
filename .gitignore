@@ -1,0 +1,3 @@
+*.retry
+.vscode/
+*.vault_pass

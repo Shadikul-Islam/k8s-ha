@@ -1,0 +1,6 @@
+- name: Load balancer layer (HAProxy + keepalived)
+  hosts: lb
+  become: true
+  roles:
+    - haproxy
+    - keepalived

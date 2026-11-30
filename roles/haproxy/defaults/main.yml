@@ -1,0 +1,6 @@
+haproxy_frontend_port: "{{ lb_frontend_port }}"
+haproxy_backend_port: "{{ lb_backend_port }}"
+haproxy_backend_group: kube_control_plane
+haproxy_check_params: "check inter 3s fall 3 rise 2"
+haproxy_timeout_client: 1h
+haproxy_timeout_server: 1h
