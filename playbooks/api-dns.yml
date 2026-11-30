@@ -1,0 +1,9 @@
+- name: Make the API FQDN resolvable on every node
+  hosts: k8s_cluster
+  become: true
+  tasks:
+    - name: Map the API FQDN to the VIP in /etc/hosts
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '\s{{ lb_api_fqdn }}$'
+        line: "{{ lb_vip }} {{ lb_api_fqdn }}"
