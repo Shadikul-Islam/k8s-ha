@@ -18,7 +18,7 @@ Status legend used below:
 | Node IPs | master1 .11, master2 .12, master3 .13 |
 | API VIP | 192.168.50.10 (keepalived), HAProxy on :8443 forwards to every apiserver :6443 |
 | API name | `k8s-api.poc.internal` (mapped to the VIP in `/etc/hosts` by `playbooks/api-dns.yml`) |
-| Kubernetes | 1.35.8 via Kubespray v2.32.0 (containerd, Cilium, kube-proxy) |
+| Kubernetes | 1.36.4 via Kubespray v2.32.0 (containerd, Cilium, kube-proxy). Built on 1.35.8, upgraded in place (Section 7) |
 | etcd | stacked, run by kubeadm as static pods (`etcd_deployment_type: kubeadm`) |
 | Pod / Service CIDR | 10.244.0.0/16 / 10.96.0.0/12 |
 | Control machine | WSL2 Ubuntu 24.04 (Ansible runs here, not on Windows) |
@@ -51,6 +51,7 @@ source ~/k8s-lab/kubespray-venv/bin/activate
 k8s-poc/
   ansible.cfg
   README.md
+  docs/POC-RESULTS.md                 what was tested, measured numbers, open tests
   .gitignore
   inventory/
     hosts.yaml
@@ -102,7 +103,7 @@ etcd_deployment_type: kubeadm
  
 ```yaml
 # inventory/group_vars/k8s_cluster/zz-poc-overrides.yml
-kube_version: "1.35.8"
+kube_version: "1.36.4"     # a fresh build lands directly on 1.36.4; pass -e kube_version=1.35.8 for the old version
 kube_network_plugin: cilium
 kube_pods_subnet: 10.244.0.0/16
 kube_service_addresses: 10.96.0.0/12
@@ -110,6 +111,13 @@ kube_owner: root          # Cilium preflight requires root
 ```
  
 keepalived priorities are per host in `inventory/hosts.yaml` (master1 150, master2 100, master3 50).
+ 
+HAProxy health check (`roles/haproxy/defaults/main.yml`). This is an HTTPS `/readyz` check, not a TCP check, see Section 7 (Upgrade) for why:
+ 
+```yaml
+haproxy_health_uri: /readyz
+haproxy_check_params: "check check-ssl verify none inter 2s fall 2 rise 2 on-marked-down shutdown-sessions"
+```
  
 ## 4. Build from scratch
  
@@ -361,6 +369,8 @@ cd ~/k8s-lab/kubespray
 ansible-playbook -i ~/k8s-lab/k8s-poc/inventory/hosts.yaml cluster.yml -b 2>&1 | tee ~/k8s-lab/cluster-run-N.log
 ```
  
+Which Kubernetes version a fresh build installs is decided by `kube_version` in `zz-poc-overrides.yml` (now 1.36.4). To rebuild the old version, for example to rehearse the upgrade again, add `-e kube_version=1.35.8` or restore the checkpoint in Section 7.
+ 
 Notes:
  
 - tmux scrolling: `Ctrl+b` then `[`, then PgUp/PgDn, `q` to leave. Detach with `Ctrl+b` then `d`.
@@ -414,6 +424,40 @@ Stop-VM  -Name master1,master2,master3      # graceful
  
 After a cold start check nodes, pods and the VIP as in Section 6.
  
+### kubectl and SSH from WSL
+ 
+**Verified** (end result: `kubectl get nodes` works from WSL through the VIP). The install commands are the standard upstream ones.
+ 
+```bash
+cd /tmp
+curl -LO https://dl.k8s.io/release/v1.36.4/bin/linux/amd64/kubectl
+curl -LO https://dl.k8s.io/release/v1.36.4/bin/linux/amd64/kubectl.sha256
+echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check      # expect: kubectl: OK
+sudo install -m 0755 kubectl /usr/local/bin/kubectl
+ 
+mkdir -p ~/.kube
+cd ~/k8s-lab/k8s-poc
+ansible master1 -b -m fetch -a 'src=/etc/kubernetes/admin.conf dest=/home/sadik/.kube/config flat=yes'
+chmod 600 ~/.kube/config
+kubectl config get-clusters                    # the real cluster name is cluster.local
+kubectl config set-cluster cluster.local --server=https://192.168.50.10:8443
+kubectl get nodes
+```
+ 
+Why the IP: WSL cannot resolve `k8s-api.poc.internal` (that name lives in the nodes' `/etc/hosts`), and the API certificate contains the VIP in its SAN, so TLS still verifies. Type the real cluster name: copying a placeholder such as `NAME` creates a new, empty cluster entry (remove it with `kubectl config delete-cluster NAME`). `admin.conf` is a cluster-admin credential: never commit it.
+ 
+SSH without typing the key every time (the user names equal the host names). Add this to `~/.ssh/config` **once**, then `ssh master1` works:
+ 
+```
+Host master1
+  HostName 192.168.50.11
+  User master1
+  IdentityFile ~/.ssh/k8s_lab
+  IdentitiesOnly yes
+```
+ 
+Repeat the block for master2 (.12) and master3 (.13). Then `chmod 600 ~/.ssh/config`.
+ 
 ### Reset (back to a clean OS, keeps HAProxy and keepalived)
  
 **Verified.** About 5 minutes.
@@ -428,13 +472,23 @@ The `/etc/hosts` entry for the API name survives a reset. Then run `cluster.yml`
 ### Hyper-V checkpoints
  
 - `clean-os` and `lb-ready` exist on all three VMs. Use them only to return to a state **before the cluster existed**.
-- Once etcd holds data, take a checkpoint only with **all three VMs powered off**, so the three etcd copies stay consistent (**Not yet run**, planned name `cluster-1.35.8-ready`):
+- Once etcd holds data, take a checkpoint only with **all three VMs powered off**, so the three etcd copies stay consistent (**Verified**, checkpoint `cluster-1.35.8-ready` was taken this way and used for a cold start):
 ```powershell
 Stop-VM -Name master1,master2,master3
 Checkpoint-VM -Name master1,master2,master3 -SnapshotName cluster-1.35.8-ready
 Get-VMCheckpoint -VMName master1,master2,master3 | Select VMName,Name
 Start-VM -Name master1,master2,master3
 ```
+ 
+To go back to that state later, power off all three, restore **all three** to the same checkpoint (never one alone, etcd would diverge), start them, then re-apply `lb.yml` if the load balancer config changed since:
+ 
+```powershell
+Stop-VM -Name master1,master2,master3 -TurnOff
+foreach ($v in 'master1','master2','master3') { Restore-VMCheckpoint -VMName $v -Name cluster-1.35.8-ready -Confirm:$false }
+Start-VM -Name master1,master2,master3
+```
+ 
+(The restore loop is the standard Hyper-V command and has not been run in this lab.)
  
 ### etcd snapshot
  
@@ -479,17 +533,46 @@ Then in PowerShell `Get-Date -Format HH:mm:ss; Stop-VM -Name master1 -TurnOff`, 
 | 17:44:23 | keepalived on master2: MASTER (about 4 s) |
 | 17:44:35 | HAProxy on master2: master1 DOWN (about 16 s after power-off) |
  
-API disturbance was about 14 to 18 s (probe spacing is coarse). Most of it is the HAProxy health check (`inter 3s fall 3` plus the last 3 s timeout). The HAProxy log also showed `18 sessions active` at the moment of DOWN, which suggests sessions to the dead backend are not closed (to be verified, see Section 9).
+API disturbance was about 14 to 18 s (probe spacing is coarse). Most of it is the HAProxy health check (`inter 3s fall 3` plus the last 3 s timeout). The HAProxy log also showed `18 sessions active` at the moment of DOWN, which suggests sessions to the dead backend are not closed. The later config adds `on-marked-down shutdown-sessions` for this (Test 3).
+ 
+Test 3, the same hard power-off after the HAProxy check was changed to HTTPS `/readyz` (cluster on 1.36.4, probe loop as in Test 2, log `failover-test-2.log`, run 2026-12-01):
+ 
+| Time | Event |
+|---|---|
+| 16:12:20 | master1 (VIP holder) powered off, last probe `200` |
+| 16:12:21 to 16:12:29 | five failed probes (`000`, probe spacing about 2 s while failing) |
+| 16:12:30 | `200` again |
+ 
+Outage about 9 to 10 s (was about 14 to 18 s with the TCP check). This is **one run** with coarse probes, so read it as plus or minus 2 s. The split between keepalived moving the VIP and HAProxy marking the dead backend DOWN was not measured this time (needs the keepalived and haproxy journals). After `Start-VM -Name master1`: three nodes `Ready`, VIP back on master1 (preemption), etcd with three members, one leader, no learner, `ERRORS` empty, RAFT INDEX equal on all three.
  
 ### Upgrade 1.35.8 to 1.36.4
  
-**Not yet run.** Planned procedure, to be validated and corrected in the next session:
+**Verified.** 53 min 20 s for three control-plane nodes, all `failed=0`, nodes `Ready` on v1.36.4, pods `Running`, etcd healthy afterwards.
  
-1. Fresh etcd snapshot and a powered-off checkpoint (above).
+Kubespray v2.32.0 supports Kubernetes up to 1.36.4 (kubelet, kubeadm and kubectl checksums stop there), and one minor version per run. A newer patch release needs a newer Kubespray tag (Section 10).
+ 
+Procedure:
+ 
+1. Fresh etcd snapshot and a powered-off checkpoint (both above).
 2. Set `kube_version: "1.36.4"` in `inventory/group_vars/k8s_cluster/zz-poc-overrides.yml`.
 3. In tmux, from `~/k8s-lab/kubespray`:
-   `ansible-playbook -i ~/k8s-lab/k8s-poc/inventory/hosts.yaml upgrade-cluster.yml -b 2>&1 | tee ~/k8s-lab/upgrade-run-1.log`
-4. Verify as in Section 6, then repeat the HA test once on the new version.
+```bash
+ansible-playbook -i ~/k8s-lab/k8s-poc/inventory/hosts.yaml upgrade-cluster.yml -b -e '{"upgrade_node_confirm": true}' 2>&1 | tee ~/k8s-lab/upgrade-run-N.log
+```
+ 
+4. Verify as in Section 6, then repeat the HA test once on the new version (Test 3).
+Notes from the real run:
+ 
+- `upgrade_node_confirm` must be a JSON boolean. `-e upgrade_node_confirm=true` passes the **string** `"true"` and the play fails its type check.
+- With the confirm flag the play pauses before each node. Through `tee` the prompt text is not visible. If the log is silent and `pstree -ap` shows no `ssh` child under `ansible-playbook`, it is waiting: press Enter in that terminal.
+- What Kubespray does: downloads the new binaries and images first, then upgrades the control plane one node at a time (`serial`). Per node: cordon and drain, `kubeadm upgrade apply` on the first control-plane node, `kubeadm upgrade node` on the others, kubelet restart, uncordon.
+- Versions after the upgrade (as resolved by Kubespray v2.32.0): Kubernetes 1.36.4, CoreDNS 1.14.2 (was 1.12.4), etcd 3.6.14, Cilium 1.20.2, containerd 2.3.5, nodelocaldns 1.25.0.
+API disturbance during the upgrade (finding, with the TCP health check):
+ 
+- A probe against the VIP showed intermittent errors (`000` and `500`) for about 106 to 151 s **per node**, and they ended exactly when HAProxy marked that node DOWN.
+- Cause: the Layer4 check succeeds as soon as `kube-apiserver` is listening, even though it is not ready yet, so HAProxy kept sending requests to a node that could not serve them.
+- Fix: `option httpchk` with `GET /readyz` expecting 200, `check-ssl verify none`, `inter 2s fall 2 rise 2`, `on-marked-down shutdown-sessions` (see Section 3). Applied with `playbooks/lb.yml`, one node at a time; every node returns 200 on `/readyz`.
+- A complete upgrade **with** the new check has **not been re-run**. Test 3 only shows the faster failure detection.
 ## 8. Troubleshooting (every problem hit so far)
  
 | Symptom | Cause | Fix |
@@ -510,6 +593,13 @@ API disturbance was about 14 to 18 s (probe spacing is coarse). Most of it is th
 | Previous run log is empty | `tee` truncated it when the command was pasted again | unique log name per run; do not re-paste old command blocks |
 | `git commit`: author identity unknown | not configured | `git config --global user.name` and `user.email` |
 | SSH to a clone warns about changed host key | host keys regenerated | `ssh-keygen -R <ip>` in WSL |
+| `upgrade-cluster.yml` fails right away on `upgrade_node_confirm` | passed as a string (`=true`) | `-e '{"upgrade_node_confirm": true}'` |
+| Upgrade log silent for minutes, nothing running | waiting for the per-node confirm, prompt hidden by `tee` | press Enter (check `pstree -ap`, no `ssh` child) |
+| `ansible: command not found` in a new terminal or tmux window | venv not active | `source ~/k8s-lab/kubespray-venv/bin/activate` |
+| `kubectl` from WSL: `lookup k8s-api.poc.internal ... no such host` | name only exists in the nodes' `/etc/hosts` | `kubectl config set-cluster cluster.local --server=https://192.168.50.10:8443` |
+| `kubectl config set-cluster NAME ...` appears to do nothing | `NAME` is a placeholder, a new cluster entry was created | use the real name `cluster.local`; delete the stray one with `delete-cluster NAME` |
+| API errors (`000`, `500`) through the VIP for 1 to 2 minutes while a node upgrades | TCP health check passes before the apiserver is ready | HTTPS `/readyz` health check (Section 3) |
+| SSH asks for a password | key not specified | `~/.ssh/config` blocks (Section 7) |
  
 ## 9. Deviations from a real production setup and open items
  
@@ -519,20 +609,39 @@ Deviations (decided on purpose, document them in the PoC conclusions):
 - Masters are schedulable workers and untainted (no spare RAM for worker VMs).
 - Kubespray default `preinstall_selinux_state: permissive` switches the nodes to permissive (check with `getenforce`); firewalld is disabled.
 - Passwordless sudo (`NOPASSWD: ALL`) for the automation user; root password `root`; no VRRP authentication.
-- HAProxy health check is a plain TCP check (`Layer4`), not an HTTPS `/readyz` check.
+- HAProxy health check was a plain TCP check at first and is an HTTPS `/readyz` check now (Section 7). A fresh bootstrap with the new check has not been run.
 - etcd in kubeadm mode is not covered by Kubespray CI on Oracle Linux 9 with Cilium; here it works.
 - Cilium runs next to kube-proxy (Kubespray default), not as a kube-proxy replacement.
 - Component versions are those Kubespray v2.32.0 resolves, not hand-picked: compare them with your target list in your private notes, not in this repo.
+Done: etcd snapshot and cleanup, powered-off checkpoint and cold start, rolling upgrade to 1.36.4, health check tuning and hard power-off retest, kubectl from WSL.
+ 
 Open items and ideas (**Not yet run**):
  
-1. Delete `/var/lib/etcd/snapshot-pre-upgrade.db` on master1 (the copy in `~/k8s-lab/backups` is the real one).
-2. Powered-off checkpoint `cluster-1.35.8-ready`, then a cold-start check of the whole cluster.
-3. Rolling upgrade to 1.36.4 (Section 7).
-4. etcd restore drill (restore to a scratch directory, not on the live cluster).
-5. Failover tuning experiment: shorter HAProxy checks and `on-marked-down shutdown-sessions` on the servers, then repeat Test 2 and compare with the 14 to 18 s baseline.
-6. Two nodes down at once (expected: API and etcd lose quorum), then recovery.
-7. kubectl on WSL itself (kubeconfig pointing at the VIP name) instead of running kubectl on the masters.
-8. Run `getenforce` on the nodes, and optional cleanup of the obsolete `rke2-api` line:
-   `ansible k8s_cluster -b -m lineinfile -a 'path=/etc/hosts regexp="rke2-api" state=absent'`.
-9. Commit and push `playbooks/api-dns.yml` and this README, then delete old checkpoints and restore the Windows sleep settings when the PoC is finished.
+1. etcd restore drill (restore to a scratch directory, not on the live cluster).
+2. Two nodes down at once (expected: API and etcd lose quorum), then recovery.
+3. Fresh bootstrap (`reset.yml` plus `cluster.yml`) with the new HAProxy `/readyz` check.
+4. Complete upgrade re-run from `cluster-1.35.8-ready` with the new check, to compare the API disturbance with the 106 to 151 s seen before.
+5. Kubespray tag upgrade rehearsal (Section 10).
+6. Certificate expiry check and renewal (`kubeadm certs check-expiration` on a node).
+7. Workload resilience: a multi-replica Deployment with a PodDisruptionBudget while one node is drained and while one is powered off.
+8. Automating VM creation (cloud image plus cloud-init), so the whole journey starts from `make`.
+9. Cleanup when finished: delete the checkpoints, the `nginx-demo` test Deployment, the old `rke2-api` line in `/etc/hosts` if present, `getenforce` check, and restore the Windows sleep settings.
+## 10. Managing Kubespray itself
+ 
+Kubespray is only an installer. A running cluster does not depend on the `~/k8s-lab/kubespray` directory, so changing that directory does not touch the cluster. You need it again only when you change something.
+ 
+- Pin a **tag** (`v2.32.0`), never `master`, so a run next month uses the same code. The tag decides the supported Kubernetes range and the default component versions.
+- Kubespray's own upgrade notes say not to skip releases (upgrade one tag at a time) and to review the changes between the sample inventory and your own inventory when upgrading.
+- Before moving to a new tag, read the differences first:
+```bash
+cd ~/k8s-lab/kubespray
+git fetch --tags
+git tag -l 'v2.3*' | sort -V | tail
+git diff --stat v2.32.0 <new-tag> -- inventory/sample roles/kubespray_defaults
+git diff v2.32.0 <new-tag> -- roles/download/defaults
+```
+ 
+- A new tag can change default component versions (etcd, containerd, Cilium, CoreDNS) and rename variables. Our overrides pin only what is needed, so a changed default is applied silently. Pin a component only to a version that has a checksum in Kubespray's list, otherwise the download fails.
+- Rehearse on a restored checkpoint first. `--check` is not reliable with Kubespray, because many tasks depend on the result of earlier tasks.
+- Recreate the venv (`pip install -r requirements.txt` from the new tag) when the tag changes, because the required Ansible version changes with it.
  
