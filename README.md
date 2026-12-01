@@ -492,7 +492,7 @@ Start-VM -Name master1,master2,master3
  
 ### etcd snapshot
  
-**Verified (save and inspect). Restore drill: Not yet run.**
+**Verified (save, inspect, and restore into a throwaway etcd, see the restore drill below).**
  
 ```bash
 EC='--endpoints=https://127.0.0.1:2379 --cacert=/etc/kubernetes/ssl/etcd/ca.crt --cert=/etc/kubernetes/ssl/etcd/server.crt --key=/etc/kubernetes/ssl/etcd/server.key'
@@ -573,6 +573,118 @@ API disturbance during the upgrade (finding, with the TCP health check):
 - Cause: the Layer4 check succeeds as soon as `kube-apiserver` is listening, even though it is not ready yet, so HAProxy kept sending requests to a node that could not serve them.
 - Fix: `option httpchk` with `GET /readyz` expecting 200, `check-ssl verify none`, `inter 2s fall 2 rise 2`, `on-marked-down shutdown-sessions` (see Section 3). Applied with `playbooks/lb.yml`, one node at a time; every node returns 200 on `/readyz`.
 - A complete upgrade **with** the new check has **not been re-run**. Test 3 only shows the faster failure detection.
+### Certificates
+ 
+**Verified.** On the nodes use the full path (`sudo` does not have `/usr/local/bin` on its PATH):
+ 
+```bash
+ansible master1 -b -m shell -a '/usr/local/bin/kubeadm certs check-expiration'
+```
+ 
+Findings:
+ 
+- Right after the upgrade every leaf certificate had 364 days left (`kubeadm upgrade` renews them) and the three CAs about 9 years. A cluster that is upgraded at least once a year therefore never lets them expire; a cluster nobody touches stops working after a year.
+- Kubespray can renew by itself: `auto_renew_certificates` (default `false`, `roles/kubernetes/control-plane/defaults/main/main.yml`). When true it installs a systemd timer with `auto_renew_certificates_systemd_calendar: "Mon *-*-1,2,3,4,5,6,7 03:00:00"` (first Monday of each month, 03:00). Not enabled here. Read `k8s-certs-renew.sh.j2` before enabling it, to see whether it also restarts the control plane.
+- The warning about `clusterDNS ... [169.254.25.10]` is harmless: the cluster uses node-local DNS cache.
+Manual renew drill on one node (master3, which never holds the VIP). Renewing writes new files, but the running processes keep the old certificates in memory until they restart:
+ 
+```bash
+ansible master3 -b -m shell -a '/usr/local/bin/kubeadm certs renew all'
+ansible master3 -b -m shell -a 'mkdir -p /root/manifests-hold && mv /etc/kubernetes/manifests/*.yaml /root/manifests-hold/ && sleep 30 && mv /root/manifests-hold/*.yaml /etc/kubernetes/manifests/'
+ansible master3 -b -m shell -a '/usr/local/bin/crictl ps | grep -E "etcd|kube-apiserver|kube-scheduler|kube-controller"'
+echo | openssl s_client -connect 192.168.50.13:6443 2>/dev/null | openssl x509 -noout -serial -enddate
+```
+ 
+Result: serial and expiry of `apiserver.crt` changed, all four control-plane containers were recreated (`CREATED` a few minutes ago) and the apiserver served the new serial. Notes:
+ 
+- Renew has to run on **every** control-plane node.
+- `MISSING! certificate ... super-admin` is harmless: `super-admin.conf` exists only on the node where `kubeadm init` ran (master1).
+- Do not judge a restart from `kubectl get pods`: for static pods the AGE and RESTARTS columns belong to a mirror object that survives container restarts. Use `crictl ps` (CREATED) or the certificate the port actually serves.
+- This manifest-moving restart is the standard static pod trick, run here with a 30 s hold.
+### Drain and PodDisruptionBudget
+ 
+**Verified.** Setup: Deployment with 3 replicas (one per node), NodePort service on 30081, PDB `minAvailable: 2`. A probe against `http://192.168.50.11:30081` ran during the drain.
+ 
+```bash
+kubectl drain master3 --ignore-daemonsets --delete-emptydir-data --timeout=120s
+```
+ 
+- `minAvailable: 2`: drain succeeded in seconds, the evicted pod was recreated on another node in 2 s, and the probe saw 54 s of `200` with no failure (the new pod's creation time was inside the probe window).
+- `minAvailable: 3` (zero allowed disruptions): the same drain on master2 kept printing `Cannot evict pod as it would violate the pod's disruption budget` and ended with `global timeout reached: 30s`. Other pods (coredns, cilium-operator, a test Deployment) were evicted, only the protected pod blocked, and **master2 stayed cordoned**. Lowering `minAvailable` to 2 let the next drain finish; then `kubectl uncordon master2`.
+Why this matters for upgrades: Kubespray drains every node before upgrading it, with `drain_timeout: 360s` and `drain_retries: 3` (`roles/upgrade/pre-upgrade/defaults/main.yml`). A PDB with no allowed disruptions stalls the upgrade for roughly 3 x 6 minutes on that node and then fails, leaving the node cordoned. Check before every upgrade:
+ 
+```bash
+kubectl get pdb -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,ALLOWED:.status.disruptionsAllowed
+```
+ 
+Every line with `0` in the last column has to be fixed first.
+ 
+### etcd restore drill
+ 
+**Verified: a snapshot restores into a throwaway single-member etcd and returns deleted data. Not run: recovery of the live three-member cluster.**
+ 
+1. Create a marker, snapshot, delete the marker (the live cluster no longer has it):
+```bash
+kubectl create configmap restore-marker -n default --from-literal=state=before-snapshot
+# snapshot save, fetch, remove from node: same commands as "etcd snapshot" above, file name snapshot-drill.db
+kubectl delete configmap restore-marker
+```
+ 
+2. Restore in WSL with the same etcd version as the cluster (3.6.14), checksum verified against the official `SHA256SUMS`:
+```bash
+mkdir -p ~/k8s-lab/etcd-drill && cd ~/k8s-lab/etcd-drill
+V=v3.6.14
+curl -fLO https://github.com/etcd-io/etcd/releases/download/$V/etcd-$V-linux-amd64.tar.gz
+curl -fLO https://github.com/etcd-io/etcd/releases/download/$V/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+tar xzf etcd-$V-linux-amd64.tar.gz
+export PATH=$PWD/etcd-$V-linux-amd64:$PATH
+ 
+etcdutl snapshot restore ~/k8s-lab/backups/snapshot-drill.db --data-dir ~/k8s-lab/etcd-drill/data \
+  --name drill --initial-cluster drill=http://127.0.0.1:23800 --initial-advertise-peer-urls http://127.0.0.1:23800
+ 
+etcd --name drill --data-dir ~/k8s-lab/etcd-drill/data \
+  --listen-client-urls http://127.0.0.1:23790 --advertise-client-urls http://127.0.0.1:23790 \
+  --listen-peer-urls http://127.0.0.1:23800 --initial-advertise-peer-urls http://127.0.0.1:23800 \
+  --initial-cluster drill=http://127.0.0.1:23800 > etcd.log 2>&1 &
+etcdctl --endpoints=http://127.0.0.1:23790 endpoint health
+etcdctl --endpoints=http://127.0.0.1:23790 get /registry/configmaps/default/restore-marker --keys-only
+```
+ 
+Result: healthy, the marker key was present (608 keys under `/registry/`). Restore trims the old membership and creates a new single-member cluster, hence the new name and peer address. Use `--keys-only`: the snapshot holds every Secret. Clean up with `pkill -f "etcd --name drill"` and `rm -rf ~/k8s-lab/etcd-drill/data`.
+ 
+### Two nodes down (quorum loss)
+ 
+**Verified**, with an unplanned finding about host RAM. Workload: Deployment `web` with 3 replicas and NodePort 30082. Probe in WSL, one line per second:
+ 
+```bash
+while true; do
+  t=$(date +%T)
+  a=$(curl -sk -o /dev/null -m 2 -w '%{http_code}' https://192.168.50.10:8443/readyz)
+  b=$(curl -s -o /dev/null -m 2 -w '%{http_code}' http://192.168.50.11:30082)
+  echo "$t vip_readyz=$a nodeport=$b"; sleep 1
+done | tee ~/k8s-lab/quorum-test-N.log
+```
+ 
+Then `Get-Date -Format HH:mm:ss; Stop-VM -Name master2,master3 -TurnOff` with master1 (VIP holder) as the survivor.
+ 
+| Time | Event |
+|---|---|
+| 17:16:45 | master2 and master3 powered off |
+| 17:16:46 | VIP `/readyz` fails (`000`) and stays failing |
+| 17:22:04 | on master1: `etcdctl endpoint health` says `unhealthy: failed to commit proposal: context deadline exceeded` (no quorum) |
+| 17:22:15 | `Start-VM`: master2 failed with `Not enough memory`, master3 started |
+| about 17:23 | `kubectl get nodes` works through the VIP again, etcd raft term 6 to 7, master1 leader |
+| 17:40 | master2 started later: three nodes `Ready`, three etcd members, equal RAFT INDEX 129293, one leader |
+ 
+Findings:
+ 
+- With two of three etcd members gone the API was unavailable for about 6 minutes (until quorum returned). This is by design: no quorum, no writes.
+- The NodePort answered about one request in three. The surviving pod was one of three; the API could not update the Service endpoints, so kube-proxy kept routing to the dead pods. Running workloads survive, but they do not heal themselves, so applications need client-side retries and timeouts.
+- `kubectl` on the masters also failed: `/etc/kubernetes/admin.conf` there points at `https://k8s-api.poc.internal:8443` (the VIP).
+- One returning node was enough: quorum came back within about 45 s of the power-on (plus or minus 15 s; the probe was stopped before the exact recovery).
+- The exact first-recovery second is not in the log, because the probe was stopped early.
+- A hard off of VMs can leave the host unable to give the RAM back: see Section 8 (`Not enough memory`).
 ## 8. Troubleshooting (every problem hit so far)
  
 | Symptom | Cause | Fix |
@@ -600,6 +712,12 @@ API disturbance during the upgrade (finding, with the TCP health check):
 | `kubectl config set-cluster NAME ...` appears to do nothing | `NAME` is a placeholder, a new cluster entry was created | use the real name `cluster.local`; delete the stray one with `delete-cluster NAME` |
 | API errors (`000`, `500`) through the VIP for 1 to 2 minutes while a node upgrades | TCP health check passes before the apiserver is ready | HTTPS `/readyz` health check (Section 3) |
 | SSH asks for a password | key not specified | `~/.ssh/config` blocks (Section 7) |
+| `Start-VM`: `Not enough memory in the system to start the virtual machine` | the host gave the RAM of the stopped VM to other programs (3 VMs x 3 GB on a 16 GB laptop) | check `FreePhysicalMemory`, close large programs, retry; last resort `wsl --shutdown` |
+| `kubectl drain` stops with `Cannot evict pod ... violate the pod's disruption budget` | PDB with zero allowed disruptions | fix the PDB (or scale the workload), then drain again; the node is left cordoned in the meantime |
+| `kubeadm certs renew` says `MISSING ... super-admin` | `super-admin.conf` exists only on the first control-plane node | harmless on the other nodes |
+| after `kubeadm certs renew` pods look not restarted | `kubectl` shows the mirror object of a static pod, not the container | judge by `crictl ps` CREATED or the served certificate |
+| `kubectl` on a master hangs while the VIP is down | `admin.conf` there points at the VIP | wait for the VIP or use `--server https://127.0.0.1:6443` (needs a working etcd) |
+| `crictl exec ... etcdctl ... unhealthy ... context deadline exceeded` | etcd has no quorum | start another control-plane node |
  
 ## 9. Deviations from a real production setup and open items
  
@@ -612,20 +730,20 @@ Deviations (decided on purpose, document them in the PoC conclusions):
 - HAProxy health check was a plain TCP check at first and is an HTTPS `/readyz` check now (Section 7). A fresh bootstrap with the new check has not been run.
 - etcd in kubeadm mode is not covered by Kubespray CI on Oracle Linux 9 with Cilium; here it works.
 - Cilium runs next to kube-proxy (Kubespray default), not as a kube-proxy replacement.
+- Certificate auto-renew (`auto_renew_certificates`) is off (Kubespray default); renewal here happens through `kubeadm upgrade` or by hand.
+- The lab is limited by host RAM (3 VMs x 3 GB on a 16 GB laptop plus WSL): a stopped VM may fail to start.
 - Component versions are those Kubespray v2.32.0 resolves, not hand-picked: compare them with your target list in your private notes, not in this repo.
-Done: etcd snapshot and cleanup, powered-off checkpoint and cold start, rolling upgrade to 1.36.4, health check tuning and hard power-off retest, kubectl from WSL.
+Done: etcd snapshot and restore drill, powered-off checkpoint and cold start, rolling upgrade to 1.36.4, health check tuning and hard power-off retest, kubectl from WSL, certificate check and renew drill, drain with PodDisruptionBudget, two nodes down and recovery.
  
 Open items and ideas (**Not yet run**):
  
-1. etcd restore drill (restore to a scratch directory, not on the live cluster).
-2. Two nodes down at once (expected: API and etcd lose quorum), then recovery.
-3. Fresh bootstrap (`reset.yml` plus `cluster.yml`) with the new HAProxy `/readyz` check.
-4. Complete upgrade re-run from `cluster-1.35.8-ready` with the new check, to compare the API disturbance with the 106 to 151 s seen before.
-5. Kubespray tag upgrade rehearsal (Section 10).
-6. Certificate expiry check and renewal (`kubeadm certs check-expiration` on a node).
-7. Workload resilience: a multi-replica Deployment with a PodDisruptionBudget while one node is drained and while one is powered off.
-8. Automating VM creation (cloud image plus cloud-init), so the whole journey starts from `make`.
-9. Cleanup when finished: delete the checkpoints, the `nginx-demo` test Deployment, the old `rke2-api` line in `/etc/hosts` if present, `getenforce` check, and restore the Windows sleep settings.
+1. Fresh bootstrap (`reset.yml` plus `cluster.yml`) with the new HAProxy `/readyz` check.
+2. Complete upgrade re-run from `cluster-1.35.8-ready` with the new check, to compare the API disturbance with the 106 to 151 s seen before.
+3. Kubespray tag upgrade rehearsal (Section 10).
+4. Recovery of the live three-member etcd cluster from a snapshot (the restore drill only covered a throwaway etcd).
+5. Decide on `auto_renew_certificates` and read `k8s-certs-renew.sh.j2` first.
+6. Automating VM creation. The checkpoint `clean-os` is the starting point for a golden image; it needs a seal step (install cloud-init, remove SSH host keys and `machine-id`, generic user) and `Optimize-VHD`. The disk chain of master1 is about 18.4 GB (base `k8s-base.vhdx` 9.19 GB plus three differencing disks), so the image never goes into git: keep the recipe and a checksum in the repo.
+7. Cleanup when finished: delete the checkpoints, the `nginx-demo` test Deployment, `~/k8s-lab/backups/snapshot-drill.db`, the old `rke2-api` line in `/etc/hosts` if present, and restore the Windows sleep settings.
 ## 10. Managing Kubespray itself
  
 Kubespray is only an installer. A running cluster does not depend on the `~/k8s-lab/kubespray` directory, so changing that directory does not touch the cluster. You need it again only when you change something.

@@ -1,6 +1,6 @@
 # PoC results: 3-node multi-master Kubernetes (Hyper-V + Kubespray)
  
-Last updated: 2026-12-01. How to rebuild and operate everything is in `README.md`. This file records **what was tested, what was measured, and what is still open**. Status values: **Verified** (run on this setup) and **Not yet run**.
+Last updated: 2026-12-01 (evening). How to rebuild and operate everything is in `README.md`. This file records **what was tested, what was measured, and what is still open**. Status values: **Verified** (run on this setup) and **Not yet run**.
  
 Setup in one line: three Oracle Linux 9.9 VMs (2 vCPU, 3 GB RAM, 25 GB disk) on one Windows laptop, Kubespray v2.32.0 driven from WSL2, stacked etcd (kubeadm), HAProxy plus keepalived on the masters (VIP 192.168.50.10), Cilium.
  
@@ -22,6 +22,13 @@ Setup in one line: three Oracle Linux 9.9 VMs (2 vCPU, 3 GB RAM, 25 GB disk) on 
 | 12 | HAProxy HTTPS `/readyz` check rolled out to all masters | Verified | every node returns 200 on `/readyz`; config present on all three |
 | 13 | Hard power-off of the VIP holder, `/readyz` check, on 1.36.4 | Verified | outage about 9 to 10 s; node rejoined, VIP back by preemption, etcd synced |
 | 14 | `kubectl` from WSL through the VIP | Verified | `kubectl get nodes` works with `--server https://192.168.50.10:8443` |
+| 15 | Certificate expiry check | Verified | all leaf certificates 364 days after the upgrade, CAs about 9 years |
+| 16 | Manual certificate renew on one node | Verified | serial changed; four control-plane containers recreated; apiserver serves the new serial |
+| 17 | Drain with PodDisruptionBudget `minAvailable: 2` | Verified | pod moved in 2 s, 54 s probe with zero failures |
+| 18 | Drain with a PDB that allows zero disruptions | Verified | drain blocked, node left cordoned; released by lowering the PDB |
+| 19 | etcd snapshot restore into a throwaway etcd | Verified | deleted ConfigMap came back, 608 keys under `/registry/` |
+| 20 | Two of three nodes hard powered off (quorum loss) | Verified | API unavailable about 6 min; NodePort answered about 1 in 3; recovered after one node returned |
+| 21 | Full recovery after the quorum test | Verified | three nodes `Ready`, three etcd members, equal RAFT INDEX, one leader |
  
 ## 2. Measured numbers
  
@@ -33,6 +40,9 @@ Setup in one line: three Oracle Linux 9.9 VMs (2 vCPU, 3 GB RAM, 25 GB disk) on 
 | Hard failover, TCP check (`inter 3s fall 3`) | about 14 to 18 s | one run, probes about 2 to 3 s apart |
 | Hard failover, `/readyz` check (`inter 2s fall 2`) | about 9 to 10 s | one run, plus or minus 2 s |
 | API errors during upgrade, TCP check | 106 to 151 s per node | ended when HAProxy marked the node DOWN |
+| API outage with two of three etcd members down | about 6 min | until one node returned; quorum back about 45 s (plus or minus 15 s) after that node's power-on |
+| Drain of a node with a satisfied PDB | seconds, 0 failed requests in 54 s | one replica per node, `minAvailable: 2` |
+| Certificate validity after upgrade | 364 days (leaf), about 9 years (CA) | renewed by `kubeadm upgrade` |
  
 All failover numbers come from a single run each. Repeat them before quoting them as a rule.
  
@@ -44,19 +54,22 @@ All failover numbers come from a single run each. Repeat them before quoting the
 4. **Consistent checkpoints** need all three VMs powered off once etcd holds data; restore all three or none.
 5. **Kubespray v2.32.0 tops out at Kubernetes 1.36.4.** A newer patch release needs a newer Kubespray tag, and Kubespray's own notes say to move one tag at a time.
 6. **A running cluster does not depend on the Kubespray directory.** Kubespray is needed only to change the cluster.
+7. **Upgrade renews certificates; nothing else does by default.** `auto_renew_certificates` is `false`. After a renew the control-plane processes must be restarted; check with `crictl ps`, not with `kubectl` pod ages.
+8. **A PodDisruptionBudget with zero allowed disruptions blocks `drain` and therefore the upgrade** (Kubespray: `drain_timeout` 360 s, `drain_retries` 3), and leaves the node cordoned. Check all PDBs before an upgrade.
+9. **A restorable snapshot was proven** by restoring into a throwaway etcd and finding deleted data again. Recovery of the live cluster was not tried.
+10. **Without etcd quorum the API is down, running pods keep running, but nothing heals.** Service endpoints go stale, so traffic still reaches dead pods (about one request in three succeeded). `kubectl` on the masters uses the VIP and is down too. One returning control-plane node restored quorum.
+11. **Host RAM limits the lab.** After stopping a VM, Windows may not be able to give 3 GB back (`Not enough memory in the system`).
 ## 4. Not yet run
  
-1. etcd restore drill (scratch directory, not the live cluster).
-2. Two nodes down at once (quorum loss), then recovery.
-3. Fresh bootstrap with the new `/readyz` health check.
-4. Complete upgrade re-run from `cluster-1.35.8-ready` with the new check, to compare API disturbance with finding in test 11.
-5. Kubespray tag upgrade rehearsal (old tag to `v2.32.0`, then a Kubernetes upgrade).
-6. Certificate expiry check and renewal.
-7. Workload resilience with a PodDisruptionBudget during drain and power-off.
-8. VM creation automated with a cloud image and cloud-init.
+1. Fresh bootstrap with the new `/readyz` health check.
+2. Complete upgrade re-run from `cluster-1.35.8-ready` with the new check, to compare API disturbance with test 11.
+3. Kubespray tag upgrade rehearsal (old tag to `v2.32.0`, then a Kubernetes upgrade).
+4. Recovery of the live three-member etcd cluster from a snapshot.
+5. `auto_renew_certificates` enabled (and what its script does after renewing).
+6. VM creation automated (golden image from the `clean-os` checkpoint, cloud-init, one command per runbook).
 ## 5. Evidence (kept outside the repo)
  
-Run logs in `~/k8s-lab/`: `cluster-run-5.log`, `reset-1.log`, `upgrade-run-2.log`, `upgrade-probe-1.log`, `failover-test-1.log`, `failover-test-2.log`. etcd snapshots in `~/k8s-lab/backups/` contain every Secret and are never committed.
+Run logs in `~/k8s-lab/`: `cluster-run-5.log`, `reset-1.log`, `upgrade-run-2.log`, `upgrade-probe-1.log`, `failover-test-1.log`, `failover-test-2.log`, `pdb-test-a.log`, `quorum-test-1.log`, `quorum-test-2.log`. etcd snapshots in `~/k8s-lab/backups/` contain every Secret and are never committed.
  
 ## 6. Conclusions: PoC versus production
  
