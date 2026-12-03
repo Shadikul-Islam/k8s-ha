@@ -18,7 +18,7 @@
   Only needed when the script is NOT started from \\wsl.localhost\<distro>\... (rare).
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File \\wsl.localhost\Ubuntu-24.04\home\sadik\k8s-kubespray\k8s-cluster\scripts\hyperv-vms.ps1 -Topology single
+  powershell -ExecutionPolicy Bypass -File \\wsl.localhost\Ubuntu-24.04\home\sadik\k8s-kubespray\k8s-ha-cluster\scripts\hyperv-vms.ps1 -Topology single
 .EXAMPLE
   ... hyperv-vms.ps1 -Topology ha -Destroy
 #>

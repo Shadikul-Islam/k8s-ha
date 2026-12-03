@@ -3,7 +3,7 @@
 Run on the control node (lab: WSL). Start every new terminal with:
 
 ```bash
-cd ~/k8s-kubespray/k8s-cluster
+cd ~/k8s-kubespray/k8s-ha-cluster
 T=ha                                                    # your topology
 unset $(cat config/settings.env config/settings.local.env "topologies/$T.env" 2>/dev/null | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p')
 source scripts/lib/load-config.sh && load_config . "$T"

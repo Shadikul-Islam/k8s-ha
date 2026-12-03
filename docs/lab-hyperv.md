@@ -19,8 +19,8 @@ Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All
 ```bash
 sudo apt-get update && sudo apt-get install -y genisoimage openssh-client openssl git python3-venv python3-pip curl
 [ -f ~/.ssh/k8s_lab ] || ssh-keygen -t ed25519 -f ~/.ssh/k8s_lab -N "" -C wsl-kubespray
-[ -d ~/k8s-kubespray/k8s-cluster ] || git clone https://github.com/shadikul-islam/k8s-cluster ~/k8s-kubespray/k8s-cluster
-cd ~/k8s-kubespray/k8s-cluster && cp -n config/settings.env.example config/settings.env    # then edit VM_USER, image path and checksum
+[ -d ~/k8s-kubespray/k8s-ha-cluster ] || git clone https://github.com/shadikul-islam/k8s-ha-cluster ~/k8s-kubespray/k8s-ha-cluster
+cd ~/k8s-kubespray/k8s-ha-cluster && cp -n config/settings.env.example config/settings.env    # then edit VM_USER, image path and checksum
 source scripts/lib/load-config.sh && load_config .
 [ -d "$KUBESPRAY_DIR" ] || git clone https://github.com/kubernetes-sigs/kubespray.git "$KUBESPRAY_DIR"
 git -C "$KUBESPRAY_DIR" checkout -q "$KUBESPRAY_VERSION" && git -C "$KUBESPRAY_DIR" describe --tags
@@ -34,7 +34,7 @@ The golden image must exist at `LAB_IMAGE_PATH` (it is not in git). To build it:
 
 ### Windows folders
 
-Everything the lab keeps on Windows is under `%USERPROFILE%\Documents\HyperV\k8s-cluster` (your Documents folder; keep it out of OneDrive sync). Set the same folder, with your real user name, in `config/settings.env` (`LAB_VM_DIR`, `LAB_SEEDS_DIR`, `LAB_IMAGE_PATH`):
+Everything the lab keeps on Windows is under `%USERPROFILE%\Documents\HyperV\k8s-ha-cluster` (your Documents folder; keep it out of OneDrive sync). Set the same folder, with your real user name, in `config/settings.env` (`LAB_VM_DIR`, `LAB_SEEDS_DIR`, `LAB_IMAGE_PATH`):
 
 | Folder | Content | If deleted |
 |---|---|---|
@@ -49,7 +49,7 @@ Everything the lab keeps on Windows is under `%USERPROFILE%\Documents\HyperV\k8s
 **[WSL]**
 
 ```bash
-cd ~/k8s-kubespray/k8s-cluster
+cd ~/k8s-kubespray/k8s-ha-cluster
 cp -n config/settings.env.example config/settings.env
 nano config/settings.env                                            # network, image, CPU/RAM, user, Kubernetes version, VIP
 cp -n config/settings.local.env.example config/settings.local.env        # secrets (VM_PASSWORD) go here, not in settings.env: git-ignored, beats settings.env
@@ -65,7 +65,7 @@ Get-VM | Select-Object Name, State | Format-Table -AutoSize
 # stop (Stop-VM -Name <name>) any other VM that uses the same IPs or too much RAM
 "{0:N1} GB free" -f ((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB)
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-$repo = '\\wsl.localhost\Ubuntu-24.04\home\sadik\k8s-kubespray\k8s-cluster'
+$repo = '\\wsl.localhost\Ubuntu-24.04\home\sadik\k8s-kubespray\k8s-ha-cluster'
 & "$repo\scripts\hyperv-vms.ps1" -Topology ha
 ```
 
@@ -80,7 +80,7 @@ Run 3.1 to 3.7 in order, all in **one WSL terminal**. Do not close it while a pl
 **[WSL]** Run this block in every new terminal or tab, and again after any change in `config/settings.env` (the `unset` line drops previously loaded values, otherwise they win over the file):
 
 ```bash
-cd ~/k8s-kubespray/k8s-cluster
+cd ~/k8s-kubespray/k8s-ha-cluster
 T=ha                                                           # same topology as step 2
 unset $(cat config/settings.env config/settings.local.env "topologies/$T.env" 2>/dev/null | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p')
 source scripts/lib/load-config.sh && load_config . "$T"
@@ -140,7 +140,7 @@ ansible-playbook -i "$INVENTORY" cluster.yml -b 2>&1 | tee ~/k8s-kubespray/logs/
 **[WSL]** (own kubeconfig file per topology)
 
 ```bash
-cd ~/k8s-kubespray/k8s-cluster && source "ansible/inventory/$T/cluster.env" && mkdir -p ~/.kube
+cd ~/k8s-kubespray/k8s-ha-cluster && source "ansible/inventory/$T/cluster.env" && mkdir -p ~/.kube
 ansible "$FIRST_MASTER" -i "$INVENTORY" -b -m fetch -a "src=/etc/kubernetes/admin.conf dest=$CLUSTER_KUBECONFIG flat=yes" && chmod 600 "$CLUSTER_KUBECONFIG"
 export KUBECONFIG="$CLUSTER_KUBECONFIG"
 kubectl config set-cluster "$KUBE_CLUSTER_NAME" --server="$API_URL"
@@ -153,7 +153,7 @@ kubectl get pods -A --field-selector=status.phase!=Running,status.phase!=Succeed
 **[WSL]** one command runs all non-disruptive tests (a few minutes). A failed test does not stop the others:
 
 ```bash
-cd ~/k8s-kubespray/k8s-cluster && scripts/cluster-test.sh "$T"
+cd ~/k8s-kubespray/k8s-ha-cluster && scripts/cluster-test.sh "$T"
 ```
 
 Each test ends with `PASS`, `FAIL` (error printed), `WARN` (needs a decision) or `SKIP` (not installed). A summary is at the end and the full report is saved under `TEST_LOG_DIR` (`~/k8s-kubespray/logs/test-*.log`). It creates and removes one temporary namespace (`TEST_NAMESPACE`). What it does not cover: `test-checklist.md`.
@@ -169,7 +169,7 @@ There is **no downgrade**. If the upgrade cannot be repaired, the tested way bac
 **Terminal 1** closed or new? Run this first:
 
 ```bash
-cd ~/k8s-kubespray/k8s-cluster
+cd ~/k8s-kubespray/k8s-ha-cluster
 T=ha
 unset $(cat config/settings.env config/settings.local.env "topologies/$T.env" 2>/dev/null | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p')
 source scripts/lib/load-config.sh && load_config . "$T"
@@ -182,7 +182,7 @@ source "ansible/inventory/$T/cluster.env" && export KUBECONFIG="$CLUSTER_KUBECON
 **[WSL]** (continue only with `failed: 0`)
 
 ```bash
-cd ~/k8s-kubespray/k8s-cluster && source "$KUBESPRAY_VENV/bin/activate" && source "ansible/inventory/$T/cluster.env" && export KUBECONFIG="$CLUSTER_KUBECONFIG"
+cd ~/k8s-kubespray/k8s-ha-cluster && source "$KUBESPRAY_VENV/bin/activate" && source "ansible/inventory/$T/cluster.env" && export KUBECONFIG="$CLUSTER_KUBECONFIG"
 scripts/cluster-test.sh "$T"
 kubectl version && kubectl get nodes -o wide
 ```
@@ -228,7 +228,7 @@ ansible all -i "$INVENTORY" -m ping
 **[WSL, Terminal 1]** test workload (3 pods, NodePort):
 
 ```bash
-cd ~/k8s-kubespray/k8s-cluster
+cd ~/k8s-kubespray/k8s-ha-cluster
 kubectl apply -f tests/restart/workload.yaml
 kubectl -n restart-test rollout status deployment echo --timeout=180s
 ```
@@ -236,7 +236,7 @@ kubectl -n restart-test rollout status deployment echo --timeout=180s
 **[WSL, Terminal 2]** open a new terminal tab and run:
 
 ```bash
-cd ~/k8s-kubespray/k8s-cluster
+cd ~/k8s-kubespray/k8s-ha-cluster
 T=ha
 source scripts/lib/load-config.sh && load_config . "$T"
 source "$KUBESPRAY_VENV/bin/activate"                          # venv on
@@ -260,7 +260,7 @@ ansible-playbook -i "$INVENTORY" upgrade-cluster.yml -b -e '{"upgrade_node_confi
 **Stuck** (the log shows no new line for 10+ minutes and no `Press Enter` question)? If no node was cordoned yet (`kubectl get nodes` shows no `SchedulingDisabled`): press `Ctrl+C` (then `A` if Ansible asks), then in Terminal 1:
 
 ```bash
-cd ~/k8s-kubespray/k8s-cluster
+cd ~/k8s-kubespray/k8s-ha-cluster
 pkill -f "ssh: $HOME/.ansible/cp/"                       # close Ansible's old SSH connections (WSL only)
 ansible all -i "$INVENTORY" -b -T 20 -m shell -a 'uptime; free -m | head -2; df -h / | tail -1'
 kubectl get nodes
@@ -286,7 +286,7 @@ awk -F'  ' '{n++; for(i=2;i<=NF;i++){split($i,a,":"); if(a[1] ~ /^[0-9][0-9][0-9
 ```bash
 cd /tmp && curl -fLO "https://dl.k8s.io/release/v$KUBE_VERSION/bin/linux/amd64/kubectl" && curl -fLO "https://dl.k8s.io/release/v$KUBE_VERSION/bin/linux/amd64/kubectl.sha256"
 echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check && sudo install -m 0755 kubectl /usr/local/bin/kubectl
-cd ~/k8s-kubespray/k8s-cluster && ansible "$FIRST_MASTER" -i "$INVENTORY" -b -m fetch -a "src=/etc/kubernetes/admin.conf dest=$CLUSTER_KUBECONFIG flat=yes" && chmod 600 "$CLUSTER_KUBECONFIG"
+cd ~/k8s-kubespray/k8s-ha-cluster && ansible "$FIRST_MASTER" -i "$INVENTORY" -b -m fetch -a "src=/etc/kubernetes/admin.conf dest=$CLUSTER_KUBECONFIG flat=yes" && chmod 600 "$CLUSTER_KUBECONFIG"
 kubectl config set-cluster "$KUBE_CLUSTER_NAME" --server="$API_URL"
 kubectl delete -f tests/restart/workload.yaml --ignore-not-found      # the bare "client" pod is already gone after a drain
 kubectl wait --for=delete namespace/restart-test --timeout=180s
@@ -311,7 +311,7 @@ Get-VM | Select-Object Name, State | Format-Table -AutoSize
 
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-$repo = '\\wsl.localhost\Ubuntu-24.04\home\sadik\k8s-kubespray\k8s-cluster'
+$repo = '\\wsl.localhost\Ubuntu-24.04\home\sadik\k8s-kubespray\k8s-ha-cluster'
 & "$repo\scripts\hyperv-vms.ps1" -Topology ha -Destroy
 Get-VM | Select-Object Name, State | Format-Table -AutoSize        # the destroyed nodes must be gone
 ```
@@ -319,7 +319,7 @@ Get-VM | Select-Object Name, State | Format-Table -AutoSize        # the destroy
 **5.3 [WSL]** remove the generated inventory and kubeconfig of that topology (nothing in git). `topologies/ha.env`, if present, holds values of the destroyed cluster only:
 
 ```bash
-cd ~/k8s-kubespray/k8s-cluster
+cd ~/k8s-kubespray/k8s-ha-cluster
 T=ha
 rm -rf -- "ansible/inventory/${T:?}"
 rm -f -- "$HOME/.kube/k8s-${T:?}.conf" "topologies/${T:?}.env"

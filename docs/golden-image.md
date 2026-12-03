@@ -32,7 +32,7 @@ One read-only command prints all of it (changes nothing):
 
 ```bash
 # [WSL]  against any running lab VM
-ssh -i ~/.ssh/k8s_lab ops@192.168.50.21 'sudo bash -s' < ~/k8s-kubespray/k8s-cluster/infrastructure/image/inventory.sh
+ssh -i ~/.ssh/k8s_lab ops@192.168.50.21 'sudo bash -s' < ~/k8s-kubespray/k8s-ha-cluster/infrastructure/image/inventory.sh
 ```
 
 Send the output and Section 1.1 gets completed.
@@ -63,12 +63,12 @@ At the OS level: **nothing.** After the VM answers ping, cloud-init has already 
 You do this rarely: only when the image must change (new base package, new OS patch level).
 Today's image `ol9-9-k8s-golden-20261202-v2.vhdx` came from this exact recipe.
 
-**Starting point:** the hand-installed Oracle Linux 9.9 VM `master1`, checkpoint `clean-os` (made 2026-11-29). It was exported once; the export is kept in `%USERPROFILE%\Documents\HyperV\k8s-cluster\base-vm-export` (`Export-VMCheckpoint`); the original VM and its disks were deleted on 2026-12-03, so **this export is the only copy of the base**. If that export is ever lost, the base has to be installed again by hand from the OL 9.9 ISO. Nothing in the repo can recreate it.
+**Starting point:** the hand-installed Oracle Linux 9.9 VM `master1`, checkpoint `clean-os` (made 2026-11-29). It was exported once; the export is kept in `%USERPROFILE%\Documents\HyperV\k8s-ha-cluster\base-vm-export` (`Export-VMCheckpoint`); the original VM and its disks were deleted on 2026-12-03, so **this export is the only copy of the base**. If that export is ever lost, the base has to be installed again by hand from the OL 9.9 ISO. Nothing in the repo can recreate it.
 
 **1. [PS-Admin]** Import a throwaway build VM from the export (the build VM uses IP `192.168.50.11`: no other VM with that IP may be running):
 
 ```powershell
-$lab = "$env:USERPROFILE\Documents\HyperV\k8s-cluster"
+$lab = "$env:USERPROFILE\Documents\HyperV\k8s-ha-cluster"
 New-Item -ItemType Directory -Path "$lab\image-build" -Force | Out-Null
 $vm = Import-VM -Path "$lab\base-vm-export\master1\Virtual Machines\E3A38781-4CC9-4032-AD70-2C55BC50565A.vmcx" -Copy -GenerateNewId -VirtualMachinePath "$lab\image-build" -VhdDestinationPath "$lab\image-build\vhd"
 Rename-VM $vm -NewName golden-build
@@ -81,7 +81,7 @@ Why: `-Copy -GenerateNewId` leaves the export untouched. `Remove-VMSavedState` i
 **2. [WSL]** Copy the two scripts in and run them (the VM has the old static IP `.11` and the user `master1`; it asks for the `master1` password):
 
 ```bash
-scp ~/k8s-kubespray/k8s-cluster/infrastructure/image/prepare.sh ~/k8s-kubespray/k8s-cluster/infrastructure/image/seal.sh master1@192.168.50.11:/tmp/
+scp ~/k8s-kubespray/k8s-ha-cluster/infrastructure/image/prepare.sh ~/k8s-kubespray/k8s-ha-cluster/infrastructure/image/seal.sh master1@192.168.50.11:/tmp/
 ssh -t master1@192.168.50.11 'sudo bash /tmp/prepare.sh && sudo bash /tmp/seal.sh --yes-seal-this-vm'
 ```
 
@@ -93,7 +93,7 @@ ssh -t master1@192.168.50.11 'sudo bash /tmp/prepare.sh && sudo bash /tmp/seal.s
 ```powershell
 Get-VM golden-build | Select-Object Name, State          # must be Off
 $vhd = (Get-VMHardDiskDrive -VMName golden-build).Path
-$lab = "$env:USERPROFILE\Documents\HyperV\k8s-cluster"
+$lab = "$env:USERPROFILE\Documents\HyperV\k8s-ha-cluster"
 $img = "$lab\golden-image\ol9-9-k8s-golden-YYYYMMDD-vN.vhdx"   # pick a new name
 Copy-Item $vhd $img
 Optimize-VHD -Path $img -Mode Quick
@@ -108,14 +108,14 @@ Set-ItemProperty $img -Name IsReadOnly -Value $true
 ```bash
 # put the new hash in infrastructure/image/image.sha256, and edit config/settings.env:
 #   LAB_IMAGE_PATH=...   LAB_IMAGE_SHA256=...
-cd ~/k8s-kubespray/k8s-cluster && git diff
+cd ~/k8s-kubespray/k8s-ha-cluster && git diff
 ```
 
 **5. [PS-Admin]** Delete the build VM (the image copy stays):
 
 ```powershell
 Remove-VM golden-build -Force
-Remove-Item "$env:USERPROFILE\Documents\HyperV\k8s-cluster\image-build" -Recurse -Force
+Remove-Item "$env:USERPROFILE\Documents\HyperV\k8s-ha-cluster\image-build" -Recurse -Force
 ```
 
 Then create two VMs from the new image and check them (lab-hyperv.md step 2, then troubleshooting.md Section 1) **before** deleting the old image.

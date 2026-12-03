@@ -71,7 +71,7 @@ function Read-Topology {
     return $nodes
 }
 
-# \\wsl.localhost\Ubuntu-24.04\home\sadik\k8s-kubespray\k8s-cluster  ->  Distro + Linux path
+# \\wsl.localhost\Ubuntu-24.04\home\sadik\k8s-kubespray\k8s-ha-cluster  ->  Distro + Linux path
 function Get-WslLocation {
     param([Parameter(Mandatory = $true)][string]$WinPath)
     if ($WinPath -match '^\\\\wsl(?:\.localhost|\$)\\([^\\]+)\\(.*)$') {

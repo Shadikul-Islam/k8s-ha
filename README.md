@@ -1,4 +1,4 @@
-# k8s-cluster
+# k8s-ha-cluster
 
 Build, test and upgrade a Kubernetes cluster (single master or multi-master HA) with
 [Kubespray](https://github.com/kubernetes-sigs/kubespray), driven by a few config files.
@@ -23,7 +23,7 @@ Also: [test checklist](docs/test-checklist.md), [lab test results](docs/test-res
 
 ```
 ~/k8s-kubespray/            working folder
-  k8s-cluster/          this repository
+  k8s-ha-cluster/          this repository
     config/                 *.example in git; your settings.env and settings.local.env (secrets) are git-ignored
     topologies/             NAME.conf (nodes), optional NAME.env (values), NAME.vars.yml (Kubespray variables)
     scripts/                gen-inventory.sh, cluster-test.sh, hyperv-vms.ps1 (lab only)

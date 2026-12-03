@@ -27,8 +27,8 @@ This design is for your own data centre. In public clouds a keepalived VIP usual
 ```bash
 sudo apt-get update && sudo apt-get install -y openssh-client git python3-venv python3-pip curl
 mkdir -p ~/k8s-kubespray && cd ~/k8s-kubespray
-git clone https://github.com/shadikul-islam/k8s-cluster
-cd k8s-cluster
+git clone https://github.com/shadikul-islam/k8s-ha-cluster
+cd k8s-ha-cluster
 ```
 
 ## 3. Describe your cluster
@@ -62,7 +62,7 @@ python3 -m venv --clear "$KUBESPRAY_VENV" && source "$KUBESPRAY_VENV/bin/activat
 pip install -q -U pip && pip install -q -r "$KUBESPRAY_DIR/requirements.txt"
 cd /tmp && curl -fLO "https://dl.k8s.io/release/v$KUBE_VERSION/bin/linux/amd64/kubectl" && curl -fLO "https://dl.k8s.io/release/v$KUBE_VERSION/bin/linux/amd64/kubectl.sha256"
 echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check && sudo install -m 0755 kubectl /usr/local/bin/kubectl
-cd ~/k8s-kubespray/k8s-cluster
+cd ~/k8s-kubespray/k8s-ha-cluster
 ```
 
 ## 5. Inventory and pre-flight
@@ -98,7 +98,7 @@ Run it inside a session that survives a lost connection (`screen`, `tmux` or the
 ```bash
 mkdir -p ~/k8s-kubespray/logs && cd "$KUBESPRAY_DIR"
 ansible-playbook -i "$INVENTORY" cluster.yml -b 2>&1 | tee ~/k8s-kubespray/logs/cluster-$T-$(date +%Y%m%d-%H%M).log     # PLAY RECAP: failed=0
-cd ~/k8s-kubespray/k8s-cluster
+cd ~/k8s-kubespray/k8s-ha-cluster
 ```
 
 ## 8. kubectl and acceptance test
