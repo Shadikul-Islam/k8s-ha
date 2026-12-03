@@ -1,0 +1,9 @@
+# Production template: copy to topologies/prod-ha.conf and put the real node names and IPs.
+# Columns: name  role(master|worker)  ip      (cpu/mem columns are used only by the Hyper-V lab)
+# Naming: <prefix>-<env>-<cp|wk><two digits>. Node names must equal the hostnames you want in the cluster (lowercase, digits, dash).
+k8s-prod-cp01  master   10.0.0.11
+k8s-prod-cp02  master   10.0.0.12
+k8s-prod-cp03  master   10.0.0.13
+k8s-prod-wk01  worker   10.0.0.21
+k8s-prod-wk02  worker   10.0.0.22
+k8s-prod-wk03  worker   10.0.0.23

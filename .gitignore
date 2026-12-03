@@ -1,3 +1,31 @@
+# Ansible
 *.retry
-.vscode/
 *.vault_pass
+
+# Editor
+.vscode/
+
+# Hyper-V disks and ISOs (images live outside git; GitHub limit is 100 MB per file)
+*.vhdx
+*.avhdx
+*.iso
+
+# Secrets and machine-specific values
+config/settings.local.env
+config/settings.env
+
+# Cluster credentials and etcd snapshots (contain every Secret)
+admin.conf
+kubeconfig*
+*.db
+
+# Run logs
+*.log
+
+# Generated inventories (scripts/gen-inventory.sh)
+/ansible/inventory/
+
+# Real production node addresses stay out of git unless you decide otherwise (only *.example is tracked)
+/topologies/prod*.conf
+/topologies/prod*.env
+/topologies/prod*.vars.yml

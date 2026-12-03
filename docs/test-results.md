@@ -1,4 +1,6 @@
-# PoC results: 3-node multi-master Kubernetes (Hyper-V + Kubespray)
+# Test results (laptop lab)
+
+The first sections are from the first, hand-built lab cluster (`master1/2/3`); references there to "README Section N" and old file paths point to the repository at commit `4427082`. The last section is the rebuild and upgrade made with this automation.
  
 Last updated: 2026-12-01 (evening). How to rebuild and operate everything is in `README.md`. This file records **what was tested, what was measured, and what is still open**. Status values: **Verified** (run on this setup) and **Not yet run**.
  
@@ -69,9 +71,36 @@ All failover numbers come from a single run each. Repeat them before quoting the
 6. VM creation automated (golden image from the `clean-os` checkpoint, cloud-init, one command per runbook).
 ## 5. Evidence (kept outside the repo)
  
-Run logs in `~/k8s-lab/`: `cluster-run-5.log`, `reset-1.log`, `upgrade-run-2.log`, `upgrade-probe-1.log`, `failover-test-1.log`, `failover-test-2.log`, `pdb-test-a.log`, `quorum-test-1.log`, `quorum-test-2.log`. etcd snapshots in `~/k8s-lab/backups/` contain every Secret and are never committed.
+The numbers above were read from run logs in `~/k8s-lab/` (`cluster-run-5.log`, `reset-1.log`, `upgrade-run-2.log`, `upgrade-probe-1.log`, `failover-test-1.log`, `failover-test-2.log`, `pdb-test-a.log`, `quorum-test-1.log`, `quorum-test-2.log`). Those logs were deleted on 2026-12-02 when the old cluster was retired; this file is now the record. etcd snapshots in `~/k8s-lab/backups/` contain every Secret and are never committed.
  
 ## 6. Conclusions: PoC versus production
  
 To be written by the author after the open tests above. The README Section 9 (deviations) is the raw material.
  
+## New automation: rebuild and upgrade on fresh VMs (2026-12-03)
+
+Setup: 3 masters (`ha`), **2.5 GB RAM** and 2 vCPU each, Oracle Linux 9.9 golden image, one laptop.
+
+| Step | Result | Time |
+|---|---|---|
+| VM creation from the golden image (`hyperv-vms.ps1`) | 3 VMs answer ping | 214 s |
+| Cluster build, Kubespray v2.31.0, Kubernetes 1.35.4 (`cluster.yml`) | `failed=0`; `cluster-test.sh`: 0 FAIL | 23 min 45 s |
+| etcd snapshot before the upgrade | saved and copied to WSL (restore not run) | - |
+| Rolling upgrade to Kubespray v2.32.0, Kubernetes 1.36.4 | `failed=0`; containerd 2.2.3 -> 2.3.5 | 57 min 56 s, about 14 min of it waiting at the per-node confirmation |
+| `cluster-test.sh` after cleanup | 0 FAIL; WARN: restarts, encryption/audit off; SKIP: StorageClass, IngressClass, metrics | - |
+
+Availability during the upgrade (probe, 5530 rounds):
+
+| Target | Failed rounds |
+|---|---|
+| API via VIP, `/readyz` | 23; two longer gaps of about 4 s and 5 s |
+| NodePort on master1 / master2 / master3 | 2 / 1 / 1 |
+| All targets failing in the same round | 0 |
+
+Problems seen:
+
+- The first upgrade attempt hung in the download phase (one SSH task to master3, about 1.5 h, no node touched yet). Cause not established. Interrupted, closed the old SSH connections, ran again: OK.
+- Right after the upgrade: many pods of the probe workload `Evicted` with `MemoryPressure`, and etcd commit time about 180-240 ms (before the upgrade about 27 ms). A few minutes later: no failing pods, etcd about 27-40 ms. Which node had the pressure was not checked.
+- `kube-apiserver` on master1 showed 4 restarts after the upgrade. Reason not checked.
+
+Lesson: 2.5 GB per control-plane node (with workloads) is too tight for comfortable upgrades.

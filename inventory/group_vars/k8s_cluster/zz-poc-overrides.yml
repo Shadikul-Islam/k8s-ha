@@ -1,5 +1,0 @@
-kube_version: "1.36.4"
-kube_network_plugin: cilium
-kube_pods_subnet: 10.244.0.0/16
-kube_service_addresses: 10.96.0.0/12
-kube_owner: root
