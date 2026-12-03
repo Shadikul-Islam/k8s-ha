@@ -12,8 +12,10 @@ Build, test and upgrade a Kubernetes cluster (single master or multi-master HA) 
 
 | I have | Read |
 |---|---|
-| Ready Oracle Linux VMs (production or staging) | [docs/production.md](docs/production.md) |
-| A Windows laptop with Hyper-V (lab, VMs are created for you) | [docs/lab-hyperv.md](docs/lab-hyperv.md) |
+| Ready Oracle Linux VMs, HA cluster (3 masters + workers) | [docs/production-ha.md](docs/production-ha.md) |
+| Ready Oracle Linux VMs, single node (1 master + 1 worker) | [docs/production-single.md](docs/production-single.md) |
+| A Windows laptop with Hyper-V, HA lab (3 masters; VMs are created for you) | [docs/lab-ha.md](docs/lab-ha.md) |
+| A Windows laptop with Hyper-V, small lab (1 master + 1 worker) | [docs/lab-single.md](docs/lab-single.md) |
 | A running cluster: backup, certificates, drain, upgrade | [docs/operations.md](docs/operations.md) |
 | A problem | [docs/troubleshooting.md](docs/troubleshooting.md) |
 
@@ -43,6 +45,6 @@ Config precedence: environment variable > `config/settings.local.env` > `topolog
 ## Status
 
 Tested on the laptop lab (3 masters, Oracle Linux 9.9): fresh build with Kubernetes 1.35.4, rolling upgrade to 1.36.4.
-**Not yet tested on real production VMs**, and `docs/production.md` marks the steps that were never run.
+**Not yet tested on real production VMs**, and the `docs/production-*.md` guides say what was never run.
 
 Never commit secrets, kubeconfig files or etcd snapshots.

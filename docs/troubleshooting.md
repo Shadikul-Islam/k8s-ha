@@ -21,7 +21,7 @@
 | `etcdctl`: certificate file missing | wrong path | `/etc/kubernetes/ssl/etcd/` |
 | `ansible: command not found` | venv not active | `source "$KUBESPRAY_VENV/bin/activate"` |
 | Drain: `would violate the pod's disruption budget` | PDB allows zero disruptions | fix the PDB, drain again, `uncordon` |
-| `firewalld=active` before build | Kubespray does not manage firewalld | decide first (`production.md` section 5) |
+| `firewalld=active` before build | Kubespray does not manage firewalld | decide first (`production-ha.md` or `production-single.md`, section 5) |
 | SSH warns about a changed host key | rebuilt VM, same IP | `ssh-keygen -R <ip>` |
 
 ## Hyper-V lab: VMs and image

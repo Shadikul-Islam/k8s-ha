@@ -13,7 +13,7 @@ Use it on a new cluster. Passing `scripts/cluster-test.sh` means "built correctl
 
 | # | Test | Pass when | Lab |
 |---|---|---|---|
-| 1 | Nodes (lab-hyperv.md 3.6) | all `Ready`, expected version | OK |
+| 1 | Nodes (lab-ha.md 3.6) | all `Ready`, expected version | OK |
 | 2 | Pods  | all `Running`, `READY` n/n, restarts not growing | OK (apiserver and controller-manager: 1 restart each, cause not checked) |
 | 3 | API `/readyz`  | `ok` | OK |
 | 4 | etcd status  | 3 members, 1 leader, equal term, no errors | OK |

@@ -73,7 +73,7 @@ ansible-playbook -i "$INVENTORY" upgrade-cluster.yml -b -e '{"upgrade_node_confi
 
 7. Update `kubectl`, fetch `admin.conf` again, run `scripts/cluster-test.sh "$T"`.
 
-The lab version of these steps, with a test workload, is `lab-hyperv.md` step 4.
+The lab version of these steps, with a test workload, is `lab-ha.md` step 4.
 
 ## Drain a node for maintenance
 

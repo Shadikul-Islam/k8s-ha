@@ -1,6 +1,7 @@
-# Deploy on ready VMs (production / staging, own data centre)
+# Production HA cluster on ready VMs (3 masters + workers, own data centre)
 
 For Oracle Linux 9 VMs that already exist. No VM or image creation, no Windows.
+For 1 master + 1 worker use `production-single.md`.
 
 **What is proven:** the same inventory generator, playbooks and test script built and upgraded a 3-master cluster on the laptop lab (`test-results.md`).
 **What is not:** this document as written has **not been run on production VMs**. Rehearse it on staging VMs first.
@@ -93,7 +94,7 @@ Also create a real DNS record `API_FQDN -> API_VIP`, so that people and tools ou
 
 ## 7. Build the cluster
 
-Run it inside a session that survives a lost connection (`screen`, `tmux` or the VM console): closing the terminal stops the run.
+Run it from the control node's console or inside `screen`, so that a lost connection does not stop it: closing the terminal stops the run.
 
 ```bash
 mkdir -p ~/k8s-kubespray/logs && cd "$KUBESPRAY_DIR"
@@ -128,7 +129,55 @@ Passing the test is not "production ready". Work through `test-checklist.md`, at
 - [ ] resource requests and PodDisruptionBudgets for applications
 - [ ] load test
 
-## 10. Upgrade and removal
+## 10. Upgrade
 
-Upgrade: `operations.md`, "Upgrade". Rehearse every version step on staging first.
+One Kubernetes minor version per run, to a version the new Kubespray tag supports. **There is no downgrade.** Rehearse every version step on staging first.
+One node at a time; with enough free capacity and correct application replicas, the cluster stays available.
+
+**Terminal setup** (new terminal or tab):
+
+```bash
+cd ~/k8s-kubespray/k8s-ha-cluster
+T=prod-ha
+unset $(cat config/settings.env config/settings.local.env "topologies/$T.env" 2>/dev/null | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p')
+source scripts/lib/load-config.sh && load_config . "$T"
+source "$KUBESPRAY_VENV/bin/activate"
+source "ansible/inventory/$T/cluster.env" && export KUBECONFIG="$CLUSTER_KUBECONFIG"
+```
+
+1. `scripts/cluster-test.sh "$T"` must show `failed: 0`; take an etcd snapshot (`operations.md`) and copy it off the cluster.
+2. No PodDisruptionBudget may allow zero disruptions (it blocks the drain and leaves the node cordoned):
+   `kubectl get pdb -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,ALLOWED:.status.disruptionsAllowed`
+3. Every node needs free RAM to take over the pods of a drained node.
+4. Change `KUBESPRAY_VERSION` and `KUBE_VERSION` (in `config/settings.env`, or in `topologies/prod-ha.env` if you pinned them there), run the terminal setup again, then:
+
+```bash
+git -C "$KUBESPRAY_DIR" fetch --tags -q && git -C "$KUBESPRAY_DIR" checkout -q "$KUBESPRAY_VERSION" && git -C "$KUBESPRAY_DIR" describe --tags
+python3 -m venv --clear "$KUBESPRAY_VENV" && source "$KUBESPRAY_VENV/bin/activate"
+pip install -q -U pip && pip install -q -r "$KUBESPRAY_DIR/requirements.txt"
+scripts/gen-inventory.sh "$T" && source "ansible/inventory/$T/cluster.env"
+ansible all -i "$INVENTORY" -m ping
+```
+
+5. In a **second terminal tab** (run the terminal setup there too) watch availability; add your application URLs: `tests/restart/probe.sh "$API_URL/readyz"`
+6. In the first terminal upgrade, one node at a time (press `Enter` before each node). Do not close it while it runs:
+
+```bash
+mkdir -p ~/k8s-kubespray/logs && cd "$KUBESPRAY_DIR"
+ansible-playbook -i "$INVENTORY" upgrade-cluster.yml -b -e '{"upgrade_node_confirm": true}' 2>&1 | tee ~/k8s-kubespray/logs/upgrade-$T-$(date +%Y%m%d-%H%M).log    # PLAY RECAP: failed=0
+```
+
+7. Stop the probe (`Ctrl+C`), then update `kubectl`, fetch `admin.conf` again and test:
+
+```bash
+cd /tmp && curl -fLO "https://dl.k8s.io/release/v$KUBE_VERSION/bin/linux/amd64/kubectl" && curl -fLO "https://dl.k8s.io/release/v$KUBE_VERSION/bin/linux/amd64/kubectl.sha256"
+echo "$(cat kubectl.sha256)  kubectl" | sha256sum --check && sudo install -m 0755 kubectl /usr/local/bin/kubectl
+cd ~/k8s-kubespray/k8s-ha-cluster && ansible "$FIRST_MASTER" -i "$INVENTORY" -b -m fetch -a "src=/etc/kubernetes/admin.conf dest=$CLUSTER_KUBECONFIG flat=yes" && chmod 600 "$CLUSTER_KUBECONFIG"
+kubectl config set-cluster "$KUBE_CLUSTER_NAME" --server="$API_URL"
+kubectl version && kubectl get nodes -o wide
+scripts/cluster-test.sh "$T"
+```
+
+## 11. Removal
+
 Removing a cluster (`reset.yml`) **destroys all cluster data**; never run it against the wrong inventory.

@@ -1,7 +1,7 @@
-# Laptop lab on Hyper-V: from scratch to upgrade
+# Laptop lab, HA (3 masters): from scratch to upgrade
 
 Commands only, in order. **[PS-Admin]** = Windows PowerShell as administrator, **[WSL]** = Ubuntu terminal.
-For real servers use `production.md` instead. Topologies (`topologies/*.conf`): `single` = 1 master + 1 worker, `ha` = 3 masters behind a VIP.
+This document builds `ha`: 3 masters behind a VIP. For 1 master + 1 worker use `lab-single.md`; for real servers use `production-ha.md` or `production-single.md`.
 All values live in `config/settings.env`; scripts contain none. Background: `golden-image.md`, `troubleshooting.md`, `operations.md`.
 
 **Rebuilding from scratch to repeat the upgrade:** set `KUBESPRAY_VERSION=v2.31.0` and `KUBE_VERSION=1.35.4` in `config/settings.env` before step 3 (step 4 raises them again). If a local `topologies/ha.env` remains from an older cluster, delete it.
@@ -69,7 +69,7 @@ $repo = '\\wsl.localhost\Ubuntu-24.04\home\sadik\k8s-kubespray\k8s-ha-cluster'
 & "$repo\scripts\hyperv-vms.ps1" -Topology ha
 ```
 
-`scripts/hyperv-vms.ps1` checks image checksum, names and RAM, creates switch + NAT if missing, builds one cloud-init seed per VM (`infrastructure/seed/make-seed.sh`), creates and starts the VMs, waits for ping. Use `-Topology single` for 1 master + 1 worker.
+`scripts/hyperv-vms.ps1` checks image checksum, names and RAM, creates switch + NAT if missing, builds one cloud-init seed per VM (`infrastructure/seed/make-seed.sh`), creates and starts the VMs, waits for ping.
 
 ## 3. Build the cluster
 
@@ -158,7 +158,7 @@ cd ~/k8s-kubespray/k8s-ha-cluster && scripts/cluster-test.sh "$T"
 
 Each test ends with `PASS`, `FAIL` (error printed), `WARN` (needs a decision) or `SKIP` (not installed). A summary is at the end and the full report is saved under `TEST_LOG_DIR` (`~/k8s-kubespray/logs/test-*.log`). It creates and removes one temporary namespace (`TEST_NAMESPACE`). What it does not cover: `test-checklist.md`.
 
-New terminal later: `export KUBECONFIG=~/.kube/k8s-ha.conf` (or `k8s-single.conf`).
+New terminal later: `export KUBECONFIG=~/.kube/k8s-ha.conf`.
 Day-2 tasks: `operations.md`. HA tests: `tests/restart/`. If something fails: `troubleshooting.md`.
 
 ## 4. Upgrade the cluster

@@ -1,0 +1,6 @@
+# Optional Kubespray variables for topology "prod-single": copy to topologies/prod-single.vars.yml.
+# Variable names exist in Kubespray v2.32.0; enabling them has NOT been tested with this repo.
+# kube_encrypt_secret_data: true      # encrypt Secrets at rest in etcd
+# kubernetes_audit: true              # API audit log
+# metrics_server_enabled: true        # kubectl top, HPA
+# auto_renew_certificates: true       # monthly renewal timer; read the Kubespray template first

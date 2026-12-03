@@ -1,6 +1,6 @@
 # Golden image: what is inside, and how to build it
 
-Background for `lab-hyperv.md` (laptop lab only; production VMs do not use this image). You need this only when the image must change (new base package, OS patch level).
+Background for `lab-ha.md` and `lab-single.md` (laptop lab only; production VMs do not use this image). You need this only when the image must change (new base package, OS patch level).
 Where to run: **[PS-Admin]** Windows PowerShell as administrator, **[WSL]** Ubuntu terminal, **[VM]** inside a lab VM.
 
 ## 1. What is inside the golden image (and what is not)
@@ -52,7 +52,7 @@ When you need something new: tell me the task, and I will say which row it falls
 
 At the OS level: **nothing.** After the VM answers ping, cloud-init has already set the hostname, the static IP, the user with passwordless sudo, the SSH key and the SSH hardening. Role-specific work happens in the cluster stage:
 
-| Role | Extra steps (cluster stage, lab-hyperv.md step 3) |
+| Role | Extra steps (cluster stage, lab-ha.md step 3) |
 |---|---|
 | master, HA topology | HAProxy + keepalived on the masters (`lb.yml`), then Kubespray |
 | master, single topology | none besides Kubespray |
@@ -118,4 +118,4 @@ Remove-VM golden-build -Force
 Remove-Item "$env:USERPROFILE\Documents\HyperV\k8s-ha-cluster\image-build" -Recurse -Force
 ```
 
-Then create two VMs from the new image and check them (lab-hyperv.md step 2, then troubleshooting.md Section 1) **before** deleting the old image.
+Then create two VMs from the new image and check them (lab-ha.md step 2, then troubleshooting.md Section 1) **before** deleting the old image.
